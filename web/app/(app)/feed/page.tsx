@@ -30,7 +30,7 @@ export default async function FeedPage({
     <div className="mx-auto max-w-3xl">
       <header className="mb-4">
         <h1 className="font-display text-2xl leading-tight text-ink">
-          Live activity
+          Activity
         </h1>
         <p className="mt-0.5 text-sm text-slate">
           {user?.role === "owner"

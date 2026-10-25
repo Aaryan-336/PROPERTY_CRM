@@ -229,6 +229,24 @@ export default async function ContactDetail({
           />
         </Card>
 
+        {/* Owner only: assignment widens who can see the lead, so the
+            capability is theirs alone and the API refuses anyone else. */}
+        {staff && (
+          <Card className="p-5 lg:col-start-1">
+            <SectionHeading
+              title="Working this lead"
+              hint="Choose the owner and anyone working it with them"
+            />
+            <AssignLead
+              contactId={contact.id}
+              contactName={name}
+              ownerId={contact.owner_id ?? null}
+              assignees={assignees}
+              staff={staff}
+            />
+          </Card>
+        )}
+
         {/* Suggestions sit in the main column, under the journey: an agent
             reads what has happened, then what to show next. */}
         {matches && (
@@ -238,23 +256,6 @@ export default async function ContactDetail({
         )}
 
         <div className="space-y-5">
-          {/* Owner only: assignment widens who can see the lead, so the
-              capability is theirs alone and the API refuses anyone else. */}
-          {staff && (
-            <Card className="p-5">
-              <SectionHeading
-                title="Working this lead"
-                hint="Alongside its owner"
-              />
-              <AssignLead
-                contactId={contact.id}
-                contactName={name}
-                assignees={assignees}
-                staff={staff}
-              />
-            </Card>
-          )}
-
           {contact.email && (
             <Card className="p-5">
               <SectionHeading title="Contact" />

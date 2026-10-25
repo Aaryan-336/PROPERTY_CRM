@@ -80,6 +80,12 @@ log = logging.getLogger("balaji.ingestion")
 # chunk of the backlog and that the response stays well inside max_tokens.
 BATCH_SIZE = 8
 
+# How many messages one pass claims, as a multiple of BATCH_SIZE. Most of a
+# busy group's traffic is the same listing reposted, so after repeats are
+# collapsed a window this wide still leaves about one model request of real
+# work -- and the repeats themselves cost no tokens at all.
+CLAIM_MULTIPLIER = 4
+
 
 # Words that make a message worth a model call even with no digits in it.
 # Deliberately generous: the cost of keeping a non-listing is one entry in a
@@ -531,7 +537,7 @@ def run_batch(
 ) -> IngestionStats:
     """Claim, extract and apply one batch. Returns what happened."""
     stats = IngestionStats()
-    claimed = claim_pending(db, limit)
+    claimed = claim_pending(db, limit * CLAIM_MULTIPLIER)
     if not claimed:
         return stats
 
@@ -555,44 +561,8 @@ def run_batch(
         return stats
 
     groups = _groups_for(db, messages)
-    items = [
-        ExtractionInput(
-            ref=str(m.id),
-            body=m.body,
-            group_name=groups[m.group_id].name if m.group_id in groups else None,
-            group_note=groups[m.group_id].note if m.group_id in groups else None,
-            sender_name=m.sender_name,
-        )
-        for m in messages
-    ]
 
-    try:
-        results = extractor.extract(items)
-    except RateLimited as exc:
-        # Not the batch's fault, so it must not cost the batch anything. These
-        # messages are word-for-word fine and will extract on the next pass;
-        # charging them an attempt would fail a perfectly good backlog after
-        # three busy minutes, exactly as charging one for the host suspending
-        # mid-batch would.
-        log.warning("all models rate limited: %s", exc)
-        _release(db, messages, str(exc), charge_attempt=False)
-        stats.rate_limited += len(messages)
-        stats.retry_after = max(stats.retry_after, exc.retry_after)
-        return stats
-    except Exception as exc:
-        # The whole batch failed (network, rate limit, refusal). Release the
-        # claim so it retries; `attempts` was already incremented, so a
-        # permanently poisonous batch stops after MAX_EXTRACTION_ATTEMPTS.
-        log.warning("extraction batch failed: %s", exc)
-        _release(db, messages, str(exc))
-        stats.failures += len(messages)
-        return stats
-
-    by_id = {str(m.id): m for m in messages}
-    for result in results:
-        message = by_id.get(result.message_ref)
-        if message is None:
-            continue
+    def apply(message: WhatsAppMessage, result: MessageExtraction) -> None:
         # Snapshot the identifiers now: the rollback in the failure path
         # expires the ORM object, and reading its attributes afterwards would
         # trigger a lazy refresh SELECT that the scoping guard rejects.
@@ -600,15 +570,128 @@ def run_batch(
         try:
             process_message(db, message, result, groups.get(message.group_id), stats)
             stats.messages_processed += 1
+            # Per message: a later failure rolls back, and must not take the
+            # messages already applied with it.
+            db.commit()
         except Exception as exc:  # one bad message must not sink the batch
             log.exception("failed to apply extraction for message %s", message_id)
             db.rollback()
             _mark_failed(db, message_id, attempts, str(exc))
             stats.failures += 1
 
+    # 1. Identical text already extracted before (the same listing reposted, or
+    #    cross-posted to another group): reuse that answer. No model call, and
+    #    record_listing still attaches this message as a further source.
+    cached = _cached_extractions(db, {m.body for m in messages})
+    fresh: list[WhatsAppMessage] = []
+    for message in messages:
+        result = _reuse(cached.get(message.body), message)
+        if result is None:
+            fresh.append(message)
+        else:
+            apply(message, result)
+
+    # 2. Identical text inside this window: ask the model once, apply to all.
+    twins: dict[str, list[WhatsAppMessage]] = {}
+    for message in fresh:
+        twins.setdefault(message.body, []).append(message)
+    representatives = [group[0] for group in twins.values()]
+
+    # 3. What is left goes to the model in request-sized chunks. Each chunk is
+    #    committed before the next is sent, so a rate limit part-way through
+    #    keeps everything already done and hands back only what is not.
+    for start in range(0, len(representatives), limit):
+        chunk = representatives[start : start + limit]
+        items = [
+            ExtractionInput(
+                ref=str(m.id),
+                body=m.body,
+                group_name=groups[m.group_id].name if m.group_id in groups else None,
+                group_note=groups[m.group_id].note if m.group_id in groups else None,
+                sender_name=m.sender_name,
+            )
+            for m in chunk
+        ]
+        unsent = [
+            twin
+            for later in representatives[start:]
+            for twin in twins[later.body]
+        ]
+        try:
+            results = extractor.extract(items)
+        except RateLimited as exc:
+            # Not the batch's fault, so it must not cost the batch anything.
+            # These messages are word-for-word fine and will extract on the
+            # next pass; charging them an attempt would fail a perfectly good
+            # backlog after three busy minutes.
+            log.warning("all models rate limited: %s", exc)
+            _release(db, unsent, str(exc), charge_attempt=False)
+            stats.rate_limited += len(unsent)
+            stats.retry_after = max(stats.retry_after, exc.retry_after)
+            return stats
+        except Exception as exc:
+            # The whole chunk failed (network, refusal). Release it so it
+            # retries; `attempts` was already incremented, so a permanently
+            # poisonous batch stops after MAX_EXTRACTION_ATTEMPTS. Later
+            # chunks go back untouched rather than being sent into the same
+            # failure.
+            log.warning("extraction batch failed: %s", exc)
+            chunk_messages = [t for rep in chunk for t in twins[rep.body]]
+            rest = [m for m in unsent if m not in chunk_messages]
+            _release(db, chunk_messages, str(exc))
+            if rest:
+                _release(db, rest, "deferred after a failed batch", charge_attempt=False)
+            stats.failures += len(chunk_messages)
+            return stats
+
+        by_ref = {r.message_ref: r for r in results}
+        for rep in chunk:
+            result = by_ref.get(str(rep.id))
+            if result is None:
+                # The model skipped it. Hand it back instead of leaving it
+                # claimed until the stalled-claim sweep finds it.
+                _release(db, twins[rep.body], "the model returned no result")
+                continue
+            for message in twins[rep.body]:
+                apply(message, result.model_copy(update={"message_ref": str(message.id)}))
+
     _bump_group_counters(db, messages, groups)
     db.commit()
     return stats
+
+
+def _cached_extractions(db: DbSession, bodies: set[str]) -> dict[str, dict]:
+    """The most recent stored extraction for each of these exact texts."""
+    if not bodies:
+        return {}
+    with system_scope():
+        rows = db.execute(
+            select(WhatsAppMessage.body, WhatsAppMessage.extraction)
+            .where(WhatsAppMessage.body.in_(bodies))
+            .where(
+                WhatsAppMessage.status.in_(
+                    (INGEST_EXTRACTED, INGEST_DUPLICATE, INGEST_NOT_LISTING)
+                )
+            )
+            .where(WhatsAppMessage.extraction.is_not(None))
+            .order_by(WhatsAppMessage.processed_at.desc())
+        ).all()
+    out: dict[str, dict] = {}
+    for body, extraction in rows:
+        out.setdefault(body, extraction)
+    return out
+
+
+def _reuse(extraction: dict | None, message: WhatsAppMessage) -> MessageExtraction | None:
+    """A stored extraction re-pointed at this message, or None if unusable."""
+    if not extraction:
+        return None
+    try:
+        return MessageExtraction.model_validate(extraction).model_copy(
+            update={"message_ref": str(message.id)}
+        )
+    except Exception:
+        return None
 
 
 def _release(

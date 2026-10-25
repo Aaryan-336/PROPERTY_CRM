@@ -1309,3 +1309,108 @@ def test_a_preleased_asking_price_survives_as_crores():
     assert facts is not None
     assert facts.listing_type == "outright"
     assert facts.price == 330_000_000, "₹33 Cr must not become ₹33 thousand"
+
+
+@pytest.fixture
+def batch_clean():
+    """The database outlives a test, so a leftover pending row from one batch
+    test would be claimed -- and counted -- by the next. Clear ours both ways."""
+    from sqlalchemy import text
+
+    from app.db import SessionLocal, system_scope
+
+    def wipe():
+        db = SessionLocal()
+        with system_scope():
+            # Other tests queue messages they never process; a batch claims the
+            # oldest pending rows, so park those before counting model calls.
+            db.execute(text(
+                "update whatsapp_messages set status = 'not_listing' "
+                "where status = 'pending' and wa_message_id not like 'batch-%'"
+            ))
+            db.execute(text(
+                "delete from property_sources where message_id in "
+                "(select id from whatsapp_messages where wa_message_id like 'batch-%')"
+            ))
+            db.execute(text("delete from whatsapp_messages where wa_message_id like 'batch-%'"))
+            db.execute(text("delete from property_sources where property_id in "
+                            "(select id from properties where location = 'Batchville')"))
+            db.execute(text("delete from properties where location = 'Batchville'"))
+            db.commit()
+        db.close()
+
+    wipe()
+    yield
+    wipe()
+
+
+class _CountingExtractor(StubExtractor):
+    """Remembers how many messages the model was actually asked about."""
+
+    def __init__(self, by_body):
+        super().__init__(by_body)
+        self.asked = 0
+
+    def extract(self, items):
+        self.asked += len(items)
+        return super().extract(items)
+
+
+def _listing_result(building: str):
+    # A building of its own per test: the database outlives a test, and a shared
+    # building would merge into whatever an earlier test left behind.
+    return MessageExtraction(
+        message_ref="",
+        is_listing=True,
+        reason="listing",
+        listings=[_listing(building=building, location="Batchville")],
+    )
+
+
+def test_identical_messages_in_one_pass_cost_one_model_request(group, batch_clean):
+    body = "batch-twins: 3bhk lodha amara 1.35cr"
+    ids = [_queue_message(group["id"], body, f"batch-twins-{i}") for i in range(3)]
+    stub = _CountingExtractor({body: _listing_result("Twin Towers")})
+
+    stats = _run(stub)
+
+    assert stub.asked == 1, "three copies of one text should be sent once"
+    assert stats.messages_processed == 3 and stats.properties_created == 1
+    assert sorted(_get_message(i)["status"] for i in ids) == ["duplicate", "duplicate", "extracted"]
+
+
+def test_a_text_extracted_before_is_reused_without_the_model(group, batch_clean):
+    body = "batch-reuse: 2bhk sunrise towers 90 lakh"
+    first = _queue_message(group["id"], body, "batch-reuse-1")
+    _run(_CountingExtractor({body: _listing_result("Reuse Heights")}))
+    assert _get_message(first)["status"] == "extracted"
+
+    again = _queue_message(group["id"], body, "batch-reuse-2")
+    stub = _CountingExtractor({})
+    stats = _run(stub)
+
+    assert stub.asked == 0, "a repeat of an extracted text needs no model call"
+    assert _get_message(again)["status"] == "duplicate"
+    assert stats.duplicates_merged == 1
+
+
+def test_a_rate_limit_part_way_keeps_finished_work_and_returns_the_rest(group, batch_clean):
+    from app.extraction import RateLimited
+    # _run sends 10 per request, so 12 distinct texts make two requests.
+    bodies = [f"batch-limit-{i}: {i + 2}bhk tower{i} {i + 50} lakh" for i in range(12)]
+    ids = [_queue_message(group["id"], b, f"batch-limit-{i}") for i, b in enumerate(bodies)]
+
+    class Limited(_CountingExtractor):
+        def extract(self, items):
+            if self.calls >= 1:
+                raise RateLimited(5, "stub: out of tokens")
+            return super().extract(items)
+
+    stub = Limited({b: _listing_result(f"Limit Tower {i}") for i, b in enumerate(bodies)})
+    stats = _run(stub)
+
+    statuses = [_get_message(i)["status"] for i in ids]
+    assert statuses.count("pending") == 2, statuses  # handed back, not failed
+    assert all(s != "failed" for s in statuses)
+    assert stats.rate_limited == 2 and stats.retry_after == 5
+    assert all(_get_message(i)["attempts"] == 0 for i, s in zip(ids, statuses) if s == "pending")

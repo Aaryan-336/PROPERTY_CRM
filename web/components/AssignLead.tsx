@@ -23,11 +23,13 @@ import type { Assignee, UserWorkload } from "@/lib/types";
 export function AssignLead({
   contactId,
   contactName,
+  ownerId,
   assignees,
   staff,
 }: {
   contactId: number;
   contactName: string;
+  ownerId: number | null;
   assignees: Assignee[];
   staff: UserWorkload[];
 }) {
@@ -36,6 +38,7 @@ export function AssignLead({
   const [selected, setSelected] = useState<number[]>(
     assignees.map((a) => a.user_id),
   );
+  const [owner, setOwner] = useState<number | null>(ownerId);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,8 +50,13 @@ export function AssignLead({
   );
 
   const current = new Set(assignees.map((a) => a.user_id));
-  const changed =
+  const sharedChanged =
     selected.length !== current.size || selected.some((id) => !current.has(id));
+  const ownerChanged = owner !== ownerId;
+  const changed = sharedChanged || ownerChanged;
+  // Everyone who can own a lead, the firm owner included: handing a lead back
+  // to yourself is as legitimate as handing it to an agent.
+  const ownable = staff.filter((s) => !s.user.deleted_at);
 
   function toggle(id: number) {
     setSelected((prev) =>
@@ -60,17 +68,38 @@ export function AssignLead({
     setBusy(true);
     setError(null);
 
-    const res = await fetch(`/api/crm/contacts/${contactId}/assignees`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ user_ids: selected, note: note.trim() || null }),
-    }).catch(() => null);
+    // Owner first: the lead then sits in that person's list and call queue.
+    const requests: { url: string; init: RequestInit }[] = [];
+    if (ownerChanged && owner !== null) {
+      requests.push({
+        url: `/api/crm/contacts/${contactId}/reassign`,
+        init: {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ new_owner_id: owner, reason: note.trim() || null }),
+        },
+      });
+    }
+    if (sharedChanged) {
+      requests.push({
+        url: `/api/crm/contacts/${contactId}/assignees`,
+        init: {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ user_ids: selected, note: note.trim() || null }),
+        },
+      });
+    }
 
-    if (!res || !res.ok) {
-      const body = await res?.json().catch(() => null);
-      setError(body?.error?.message ?? "Could not save the assignment.");
-      setBusy(false);
-      return;
+    for (const { url, init } of requests) {
+      const res = await fetch(url, init).catch(() => null);
+      if (!res || !res.ok) {
+        const body = await res?.json().catch(() => null);
+        setError(body?.error?.message ?? "Could not save the assignment.");
+        setBusy(false);
+        router.refresh(); // an earlier step may already have saved
+        return;
+      }
     }
 
     setBusy(false);
@@ -82,6 +111,19 @@ export function AssignLead({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setSelected(assignees.map((a) => a.user_id));
+            setOwner(ownerId);
+            setError(null);
+            setOpen(true);
+          }}
+          className="tap flex items-center gap-1.5 rounded-pill bg-ink px-4 text-sm font-semibold text-white"
+        >
+          <PeopleIcon className="h-4 w-4" />
+          Assign lead
+        </button>
         {assignees.length > 0 ? (
           assignees.map((a) => (
             <StatusPill key={a.user_id} label={a.name} tone="sand" />
@@ -89,18 +131,6 @@ export function AssignLead({
         ) : (
           <span className="text-xs text-slate">Nobody else assigned</span>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            setSelected(assignees.map((a) => a.user_id));
-            setError(null);
-            setOpen(true);
-          }}
-          className="flex items-center gap-1.5 text-xs font-semibold text-sandstone-deep"
-        >
-          <PeopleIcon className="h-3.5 w-3.5" />
-          {assignees.length > 0 ? "Change" : "Assign"}
-        </button>
       </div>
 
       <Sheet
@@ -109,6 +139,27 @@ export function AssignLead({
         title="Assign this lead"
         subtitle={contactName}
       >
+        <label className="mb-4 block">
+          <span className="mb-1.5 block text-xs font-semibold text-slate">
+            Lead owner
+          </span>
+          <select
+            value={owner ?? ""}
+            onChange={(e) => setOwner(e.target.value ? Number(e.target.value) : null)}
+            className="w-full rounded-tile border border-hairline bg-card px-4 py-3 text-[16px] outline-none focus:border-sandstone"
+          >
+            {ownable.map((m) => (
+              <option key={m.user.id} value={m.user.id}>
+                {m.user.name} · {roleLabel(m.user.role)}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1.5 block text-[11px] text-slate">
+            The owner holds the lead: it is in their list and their call queue.
+          </span>
+        </label>
+
+        <p className="mb-2 text-xs font-semibold text-slate">Also working on it</p>
         {assignable.length === 0 ? (
           <p className="rounded-tile bg-signal-soft px-4 py-3 text-sm text-signal">
             There are no agents or cold callers to assign to. Add staff on the
@@ -185,13 +236,14 @@ export function AssignLead({
             >
               {busy
                 ? "Saving…"
-                : selected.length === 0
-                  ? "Remove everyone"
-                  : `Assign ${selected.length} ${selected.length === 1 ? "person" : "people"}`}
+                : ownerChanged && !sharedChanged
+                  ? "Change owner"
+                  : selected.length === 0
+                    ? "Save"
+                    : `Save assignment`}
             </button>
             <p className="mt-2 text-center text-[11px] text-slate">
-              Each person gets a follow-up task and can open this lead. The
-              lead&rsquo;s owner does not change.
+              People ticked above get a follow-up task and can open this lead.
             </p>
           </>
         )}

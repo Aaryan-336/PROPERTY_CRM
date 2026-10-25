@@ -2,7 +2,6 @@ import Link from "next/link";
 
 import { RemindersHighlight } from "@/components/reminders/RemindersHighlight";
 
-import { FeedStream } from "@/components/FeedStream";
 import { ShowingsTimeline } from "@/components/ShowingsTimeline";
 import { ChevronRight } from "@/components/icons";
 import {
@@ -17,11 +16,10 @@ import {
 } from "@/components/ui";
 import { api, qs } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import type { CallLog, FeedItem, Paged, Showing, User } from "@/lib/types";
+import type { CallLog, Paged, Showing, User } from "@/lib/types";
 
 export async function OwnerHome({ user }: { user: User }) {
-  const [feed, escalations, showings, staff, todaysCalls] = await Promise.all([
-    api<FeedItem[]>("/activities/feed?limit=50&since_hours=168"),
+  const [escalations, showings, staff, todaysCalls] = await Promise.all([
     api<Paged<CallLog>>("/owner/escalations?limit=6"),
     api<Paged<Showing>>("/property-interests?limit=12"),
     api<User[]>("/users"),
@@ -70,7 +68,7 @@ export async function OwnerHome({ user }: { user: User }) {
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-2.5 lg:grid-cols-3">
           <MetricTile label="Calls today" value={callsToday} ink />
           <MetricTile label="Showings today" value={visitsToday} ink />
           <MetricTile
@@ -79,7 +77,6 @@ export async function OwnerHome({ user }: { user: User }) {
             sub={escalations.total ? "Needs your attention" : "All clear"}
             ink
           />
-          <MetricTile label="Live activity" value={feed.length} sub="last 7 days" ink />
         </div>
       </InkCard>
 
@@ -87,24 +84,7 @@ export async function OwnerHome({ user }: { user: User }) {
 
       {/* Desktop earns its keep here: three panels side by side instead of the
           stacked mobile view — a command centre, not a scaled-up phone. */}
-      <div className="grid gap-5 [&>*]:min-w-0 lg:grid-cols-[1.15fr_0.85fr]">
-        <Card className="p-5">
-          <SectionHeading
-            title="Live activity"
-            hint="Every call, visit and stage change across the firm"
-            action={
-              <Link
-                href="/feed"
-                className="flex items-center gap-1 text-xs font-semibold text-sandstone-deep"
-              >
-                All activity
-                <ChevronRight className="h-3.5 w-3.5" />
-              </Link>
-            }
-          />
-          <FeedStream items={feed.slice(0, 12)} />
-        </Card>
-
+      <div className="grid gap-5 [&>*]:min-w-0 lg:grid-cols-2">
         <div className="space-y-5">
           {/* Escalations get the Ink treatment: this is the one panel the
               owner is expected to act on rather than browse. */}
