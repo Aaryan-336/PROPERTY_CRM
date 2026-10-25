@@ -1,3 +1,4 @@
+import { WhatsAppButton } from "@/components/WhatsAppButton";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -97,6 +98,14 @@ export default async function ContactDetail({
             <p className="tabular mt-1.5 text-sm text-ink-dim">
               {contact.phone ?? "No phone on file"}
             </p>
+            {!contact.contact_details_masked && (
+              <WhatsAppButton
+                phone={contact.phone}
+                firstName={contact.first_name}
+                label="WhatsApp"
+                className="mt-3 h-10"
+              />
+            )}
             {contact.contact_details_masked && (
               <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
                 <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" aria-hidden>

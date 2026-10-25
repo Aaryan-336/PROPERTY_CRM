@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { ContactRow } from "@/components/ContactRow";
 import { FilterBar } from "@/components/FilterBar";
 import { Pagination } from "@/components/Pagination";
@@ -115,6 +116,8 @@ export default async function ContactsPage({
           </Link>
         </div>
       </header>
+
+      <AutoRefresh seconds={30} />
 
       <FilterBar searchPlaceholder="Search name or phone" selects={selects} />
 

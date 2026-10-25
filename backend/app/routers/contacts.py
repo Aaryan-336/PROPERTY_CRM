@@ -164,7 +164,10 @@ def list_contacts(
 
     rows = (
         db.execute(
-            stmt.order_by(Contact.updated_at.desc())
+            # Newest lead first. updated_at would let any call or edit float an
+            # old lead above a lead that has just arrived; id breaks ties inside
+            # a bulk import, which shares one created_at.
+            stmt.order_by(Contact.created_at.desc(), Contact.id.desc())
             .limit(page.limit)
             .offset(page.offset)
         )

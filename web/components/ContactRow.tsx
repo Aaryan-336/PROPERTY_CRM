@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { ChevronRight } from "@/components/icons";
 import { STAGE_TONE, StatusPill } from "@/components/ui";
+import { WhatsAppButton } from "@/components/WhatsAppButton";
 import { budgetRange, fullName, relativeTime, stageLabel } from "@/lib/format";
 import type { Contact } from "@/lib/types";
 
@@ -19,7 +20,7 @@ export function ContactRow({
 }) {
   return (
     <li
-      className={index === undefined ? undefined : "animate-rise"}
+      className={`flex items-center gap-2 ${index === undefined ? "" : "animate-rise"}`}
       style={
         index === undefined
           ? undefined
@@ -28,7 +29,7 @@ export function ContactRow({
     >
       <Link
         href={`/contacts/${contact.id}`}
-        className="press-soft list-row -mx-2 flex items-center gap-3 rounded-tile px-2 py-3 hover:bg-parchment-deep/50"
+        className="press-soft list-row -mx-2 flex min-w-0 flex-1 items-center gap-3 rounded-tile px-2 py-3 hover:bg-parchment-deep/50"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -87,6 +88,9 @@ export function ContactRow({
 
         <ChevronRight className="h-4 w-4 shrink-0 text-slate opacity-50" />
       </Link>
+      {!contact.contact_details_masked && (
+        <WhatsAppButton phone={contact.phone} firstName={contact.first_name} />
+      )}
     </li>
   );
 }
