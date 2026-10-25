@@ -135,6 +135,10 @@ class Settings(BaseSettings):
         "pages_show_list,pages_read_engagement,pages_manage_metadata,"
         "leads_retrieval,instagram_basic,instagram_manage_insights"
     )
+    # Safety net behind the webhook: every this-many seconds the API re-reads
+    # each connected Page's lead forms for anything the webhook missed. 0 turns
+    # it off. Imports are idempotent, so the two paths never double-create.
+    meta_leads_poll_seconds: int = 120
     # Shared secret Meta echoes back when the webhook is first registered
     # (Meta developer app -> Webhooks). Empty disables lead delivery.
     meta_webhook_verify_token: str = ""

@@ -389,3 +389,12 @@ def test_sync_fills_the_budget_on_leads_imported_before_budgets_were_read(client
     assert (int(c.budget_min), int(c.budget_max)) == (20_000_000, 40_000_000)
     assert client.post("/meta-ads/leads/sync", headers=owner_h).json()["budgets_filled"] == 0
     db.close()
+
+
+def test_the_poller_imports_a_missed_lead_and_notifies_once(client, owner_h, seeded, fm, monkeypatch):
+    _connect(client, owner_h)
+    notified: list[int] = []
+    monkeypatch.setattr(meta_leads, "_notify", lambda db, owner_id, lead: notified.append(lead.id))
+    assert meta_leads.poll_once() == 1
+    assert len(_contacts()) == 1 and len(notified) == 1
+    assert meta_leads.poll_once() == 0 and len(notified) == 1

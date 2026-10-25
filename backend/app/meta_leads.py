@@ -21,6 +21,8 @@ import hashlib
 import hmac
 import logging
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -378,7 +380,13 @@ def retry_pending(db: DbSession) -> int:
     return len(ids)
 
 
-def sync_forms(db: DbSession, conn: MetaAdConnection, token: str, since: int | None = None) -> dict:
+def sync_forms(
+    db: DbSession,
+    conn: MetaAdConnection,
+    token: str,
+    since: int | None = None,
+    notify: bool = False,
+) -> dict:
     """Pull every lead form's leads directly. Idempotent by ``leadgen_id``."""
     graph = _page_graph(GraphAds(token), conn.page_id)
     new = 0
@@ -397,8 +405,9 @@ def sync_forms(db: DbSession, conn: MetaAdConnection, token: str, since: int | N
                 db.add(row)
                 db.commit()
                 new += 1
-            # A backfill can be hundreds of old leads; one push each is noise.
-            process_lead(db, row.id, notify=False)
+            # A manual backfill can be hundreds of old leads; one push each is
+            # noise. The poller passes notify=True because its leads are fresh.
+            process_lead(db, row.id, notify=notify)
     retried = retry_pending(db)
     return {"new": new, "retried": retried, "budgets_filled": backfill_budgets(db)}
 
@@ -427,3 +436,61 @@ def backfill_budgets(db: DbSession) -> int:
         if filled:
             db.commit()
     return filled
+
+
+# ---------------------------------------------------------------------------
+# Polling safety net
+# ---------------------------------------------------------------------------
+
+_stop = threading.Event()
+POLL_LOOKBACK_SECONDS = 6 * 3600
+
+
+def poll_once() -> int:
+    """Import leads the webhook missed, for every connected Page. Returns how
+    many new leads it found. Never raises: a Meta outage must not kill the loop."""
+    from app.db import SessionLocal
+
+    found = 0
+    db = SessionLocal()
+    try:
+        with system_scope():
+            conns = db.execute(
+                select(MetaAdConnection).where(
+                    MetaAdConnection.status == META_CONNECTED,
+                    MetaAdConnection.page_id.is_not(None),
+                )
+            ).scalars().all()
+        since = int(time.time()) - POLL_LOOKBACK_SECONDS
+        for conn in conns:
+            try:
+                token = decrypt_token(conn.access_token_enc)
+                if token:
+                    found += sync_forms(db, conn, token, since=since, notify=True)["new"]
+            except (MetaApiError, MetaAuthError) as exc:
+                db.rollback()
+                log.warning("Meta lead poll for page %s: %s", conn.page_id, exc)
+            except Exception:
+                db.rollback()
+                log.exception("Meta lead poll failed for page %s", conn.page_id)
+    finally:
+        db.close()
+    if found:
+        log.info("meta leads: poll imported %s new lead(s)", found)
+    return found
+
+
+def run_forever() -> None:
+    while not _stop.wait(settings.meta_leads_poll_seconds):
+        poll_once()
+
+
+def start_background() -> None:
+    if settings.meta_leads_poll_seconds <= 0 or not settings.meta_ads_enabled:
+        return
+    _stop.clear()
+    threading.Thread(target=run_forever, name="meta-lead-poll", daemon=True).start()
+
+
+def request_shutdown() -> None:
+    _stop.set()
