@@ -89,7 +89,7 @@ export function ContactRow({
         <ChevronRight className="h-4 w-4 shrink-0 text-slate opacity-50" />
       </Link>
       {!contact.contact_details_masked && (
-        <WhatsAppButton phone={contact.phone} firstName={contact.first_name} />
+        <WhatsAppButton contact={contact} />
       )}
     </li>
   );

@@ -100,8 +100,7 @@ export default async function ContactDetail({
             </p>
             {!contact.contact_details_masked && (
               <WhatsAppButton
-                phone={contact.phone}
-                firstName={contact.first_name}
+                contact={contact}
                 label="WhatsApp"
                 className="mt-3 h-10"
               />

@@ -1,27 +1,28 @@
+import type { Contact } from "@/lib/types";
 import { whatsappLink } from "@/lib/whatsapp";
+import { loadWhatsAppSetup } from "@/lib/whatsapp-setup";
 
-/** Opens WhatsApp (app or web) on the lead's number with the ready-made
- *  message. Which WhatsApp account sends it is whichever one is signed in on
- *  the device that taps it. */
-export function WhatsAppButton({
-  phone,
-  firstName,
+/** Opens WhatsApp (app or web) on the lead's number with the firm's message
+ *  filled in for them. Which WhatsApp account sends it is whichever one is
+ *  signed in on the device that taps it. */
+export async function WhatsAppButton({
+  contact,
   label,
   className = "",
 }: {
-  phone: string | null | undefined;
-  firstName: string | null | undefined;
+  contact: Contact;
   label?: string;
   className?: string;
 }) {
-  const href = whatsappLink(phone, firstName);
+  const { template, senderName } = await loadWhatsAppSetup();
+  const href = whatsappLink(template, contact, senderName);
   if (!href) return null;
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={`WhatsApp ${firstName ?? "lead"}`}
+      aria-label={`WhatsApp ${contact.first_name ?? "lead"}`}
       className={`tap inline-flex items-center justify-center gap-1.5 rounded-pill bg-[#25D366] font-semibold text-white ${
         label ? "px-4 text-sm" : "h-10 w-10"
       } ${className}`}

@@ -1179,3 +1179,18 @@ class Paged[T](BaseModel):
 
 
 CallCreateResponse.model_rebuild()
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+
+class MessageTemplate(BaseModel):
+    template: str | None = None
+
+
+class MessageTemplateUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    template: str = Field(min_length=1, max_length=1000)

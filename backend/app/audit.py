@@ -57,6 +57,7 @@ _RESOURCE_ROUTES: tuple[tuple[str, str], ...] = (
     ("/whatsapp", "whatsapp_group"),
     ("/meta-ads", "meta_ads"),
     ("/voice", "voice"),
+    ("/settings", "settings"),
 )
 
 _ID_IN_PATH = re.compile(r"^/[^/]+/(\d+)")

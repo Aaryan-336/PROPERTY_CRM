@@ -47,6 +47,8 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     "escalations.receive": frozenset({ROLE_OWNER}),
     "feed.firmwide": frozenset({ROLE_OWNER}),
     "audit.read": frozenset({ROLE_OWNER}),
+    # Firm-wide wording that goes out under the firm's name.
+    "settings.manage": frozenset({ROLE_OWNER}),
     "users.manage": frozenset({ROLE_OWNER}),
     # ROLES_PERMISSIONS.md: "Configure WhatsApp ingestion groups -- Owner only".
     # Covers the monitoring and review surface too, not just group CRUD: which

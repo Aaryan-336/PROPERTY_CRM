@@ -915,6 +915,22 @@ class WorkerHeartbeat(Base):
     note: Mapped[str | None] = mapped_column(Text)
 
 
+class AppSetting(Base):
+    """A firm-wide setting the owner edits from the app, one row per key.
+
+    Not in ``db.GUARDED_MAPPERS``: it belongs to the firm rather than to anyone
+    in it, so there is no row for a scope filter to hide.
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 # A Meta lead's journey into the CRM: received -> created / linked / failed.
 META_LEAD_PENDING = "pending"
 META_LEAD_CREATED = "created"  # became a new contact

@@ -29,6 +29,7 @@ from app.routers import (
     meta_webhook,
     notifications,
     properties,
+    settings as settings_router,
     showings,
     tasks,
     users,
@@ -213,5 +214,6 @@ for module in (
     meta_ads,
     meta_webhook,
     voice,
+    settings_router,
 ):
     app.include_router(module.router)
