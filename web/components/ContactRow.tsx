@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { SelectBox } from "@/components/BulkAssign";
 import { ChevronRight } from "@/components/icons";
 import { STAGE_TONE, StatusPill } from "@/components/ui";
 import { WhatsAppButton } from "@/components/WhatsAppButton";
@@ -27,6 +28,7 @@ export function ContactRow({
           : ({ "--i": index } as React.CSSProperties)
       }
     >
+      <SelectBox id={contact.id} label={fullName(contact)} />
       <Link
         href={`/contacts/${contact.id}`}
         className="press-soft list-row -mx-2 flex min-w-0 flex-1 items-center gap-3 rounded-tile px-2 py-3 hover:bg-parchment-deep/50"

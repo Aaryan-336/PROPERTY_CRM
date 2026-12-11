@@ -166,6 +166,50 @@ class AssignRequest(BaseModel):
     )
 
 
+class LeadFilters(BaseModel):
+    """The leads screen's filters, so "every matching lead" means the same set
+    of rows there as it does to a bulk action."""
+
+    stage: str | None = None
+    owner_id: int | None = None
+    source: str | None = None
+    q: str | None = None
+    bhk: int | None = Field(default=None, ge=0, le=20)
+    listing_type: str | None = Field(default=None, pattern="^(rent|outright)$")
+    budget_min: Decimal | None = Field(default=None, ge=0)
+    budget_max: Decimal | None = Field(default=None, ge=0)
+
+
+class BulkAssignRequest(BaseModel):
+    """Hand many leads to staff at once.
+
+    Name the rows in ``contact_ids``, or send ``filters`` for every lead that
+    matches them (an empty object is every lead).
+    """
+
+    contact_ids: list[int] | None = Field(default=None, min_length=1)
+    filters: LeadFilters | None = None
+    user_ids: list[int] = Field(min_length=1)
+    mode: Literal["split", "share"] = Field(
+        description=(
+            "split deals the leads out so each gets one new owner; share adds "
+            "every person to every lead and leaves owners alone."
+        )
+    )
+    note: str | None = Field(default=None, max_length=280)
+
+
+class BulkAssignee(BaseModel):
+    user_id: int
+    name: str
+    leads: int
+
+
+class BulkAssignResponse(BaseModel):
+    leads: int
+    assignees: list[BulkAssignee]
+
+
 class AssignResponse(BaseModel):
     contact_id: int
     assignees: list[Assignee]

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.orm import aliased
 
 from app.db import system_scope
@@ -35,10 +35,14 @@ from app.schemas import (
     AssignRequest,
     AssignResponse,
     Assignee,
+    BulkAssignRequest,
+    BulkAssignResponse,
+    BulkAssignee,
     ImportAssignment,
     ImportPreview,
     ImportResult,
     ImportRowPreview,
+    LeadFilters,
     ContactCreate,
     ContactOut,
     ContactUpdate,
@@ -49,6 +53,50 @@ from app.push import send_to_users
 from app.serializers import serialize_contact, serialize_contacts
 
 router = APIRouter(tags=["contacts"])
+
+
+def _filter_leads(stmt: Select, f: LeadFilters) -> Select:
+    """Narrow an already-scoped contact query by the leads screen's filters."""
+    if f.stage:
+        stmt = stmt.where(Contact.stage == f.stage)
+    if f.owner_id is not None:
+        stmt = stmt.where(Contact.owner_id == f.owner_id)
+    if f.source:
+        stmt = stmt.where(Contact.lead_source == f.source)
+    if f.listing_type:
+        stmt = stmt.where(Contact.listing_type_interest == f.listing_type)
+    if f.bhk is not None:
+        # 4 is the top option on the inventory filter and means "4 or more"
+        # there; a lead asking for a 5BHK belongs under it rather than nowhere.
+        stmt = stmt.where(Contact.bhk >= f.bhk if f.bhk >= 4 else Contact.bhk == f.bhk)
+
+    # A budget band matches any lead whose own range overlaps it. Overlap
+    # rather than containment, because a lead willing to spend 80L-1.2Cr is
+    # exactly who the 1-2Cr shortlist is for, and a containment test would drop
+    # them. Leads with no budget stated at all are excluded: the filter is a
+    # question about money, and "unknown" is not an answer to it.
+    if f.budget_min is not None or f.budget_max is not None:
+        stmt = stmt.where(
+            or_(Contact.budget_min.is_not(None), Contact.budget_max.is_not(None))
+        )
+    if f.budget_min is not None:
+        stmt = stmt.where(
+            or_(Contact.budget_max.is_(None), Contact.budget_max >= f.budget_min)
+        )
+    if f.budget_max is not None:
+        stmt = stmt.where(
+            or_(Contact.budget_min.is_(None), Contact.budget_min <= f.budget_max)
+        )
+    if f.q:
+        needle = f"%{f.q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Contact.first_name.ilike(needle),
+                Contact.last_name.ilike(needle),
+                Contact.phone.ilike(needle),
+            )
+        )
+    return stmt
 
 
 @router.get(
@@ -110,53 +158,25 @@ def list_contacts(
     this list buries the handful of people who actually want to buy something.
     They remain fully visible in the call queue, which is where they belong.
     """
-    stmt = scoped.contacts()
-
+    stmt = _filter_leads(
+        scoped.contacts(),
+        LeadFilters(
+            stage=stage,
+            owner_id=owner_id,
+            source=source,
+            q=q,
+            bhk=bhk,
+            listing_type=listing_type,
+            budget_min=budget_min,
+            budget_max=budget_max,
+        ),
+    )
     if not include_targets:
         stmt = stmt.where(Contact.is_lead.is_(True))
     if batch_id is not None:
         stmt = stmt.where(Contact.batch_id == batch_id)
-    if stage:
-        stmt = stmt.where(Contact.stage == stage)
-    if owner_id is not None:
-        stmt = stmt.where(Contact.owner_id == owner_id)
-    if source:
-        stmt = stmt.where(Contact.lead_source == source)
     if min_score is not None:
         stmt = stmt.where(Contact.lead_score >= min_score)
-    if listing_type:
-        stmt = stmt.where(Contact.listing_type_interest == listing_type)
-    if bhk is not None:
-        # 4 is the top option on the inventory filter and means "4 or more"
-        # there; a lead asking for a 5BHK belongs under it rather than nowhere.
-        stmt = stmt.where(Contact.bhk >= bhk if bhk >= 4 else Contact.bhk == bhk)
-
-    # A budget band matches any lead whose own range overlaps it. Overlap
-    # rather than containment, because a lead willing to spend 80L-1.2Cr is
-    # exactly who the 1-2Cr shortlist is for, and a containment test would drop
-    # them. Leads with no budget stated at all are excluded: the filter is a
-    # question about money, and "unknown" is not an answer to it.
-    if budget_min is not None or budget_max is not None:
-        stmt = stmt.where(
-            or_(Contact.budget_min.is_not(None), Contact.budget_max.is_not(None))
-        )
-    if budget_min is not None:
-        stmt = stmt.where(
-            or_(Contact.budget_max.is_(None), Contact.budget_max >= budget_min)
-        )
-    if budget_max is not None:
-        stmt = stmt.where(
-            or_(Contact.budget_min.is_(None), Contact.budget_min <= budget_max)
-        )
-    if q:
-        needle = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Contact.first_name.ilike(needle),
-                Contact.last_name.ilike(needle),
-                Contact.phone.ilike(needle),
-            )
-        )
 
     total = db.execute(
         select(func.count()).select_from(stmt.subquery())
@@ -643,6 +663,124 @@ def delete_contact(
     contact.deleted_at = datetime.now(timezone.utc)
     db.commit()
     request.state.audit.add(soft_deleted=True, contact_name=contact.full_name)
+
+
+@router.post(
+    "/contacts/bulk-assign",
+    response_model=BulkAssignResponse,
+    dependencies=[Depends(require("contacts.reassign"))],
+)
+def bulk_assign(
+    payload: BulkAssignRequest,
+    scoped: ScopedDep,
+    db: SessionDep,
+    principal: PrincipalDep,
+    request: Request,
+) -> BulkAssignResponse:
+    """Assign many leads in one go.
+
+    No follow-up tasks, unlike a single assignment: a few hundred tasks due
+    tomorrow would put every one of them in the call queue as an overdue
+    callback the day after, and bury the real ones. The leads reach the queue
+    through ownership or assignment alone.
+    """
+    if (payload.contact_ids is None) == (payload.filters is None):
+        raise bad_request(
+            "bad_selection", "Send either the chosen leads or the filters, not both."
+        )
+
+    if payload.contact_ids is not None:
+        stmt = scoped.contacts().where(Contact.id.in_(payload.contact_ids))
+    else:
+        stmt = _filter_leads(scoped.contacts(), payload.filters).where(
+            Contact.is_lead.is_(True)
+        )
+    contacts = (
+        db.execute(stmt.order_by(Contact.created_at.desc(), Contact.id.desc()))
+        .scalars()
+        .all()
+    )
+    if not contacts:
+        raise bad_request("no_leads", "None of those leads could be found.")
+
+    staff = _resolve_assignees(db, payload.user_ids, principal)
+    counts = {u.id: 0 for u in staff}
+    now = datetime.now(timezone.utc)
+    note = f" — {payload.note}" if payload.note else ""
+
+    if payload.mode == "split":
+        # Among the people picked, a lead ends up with exactly one: access an
+        # earlier share gave the others goes, or two of them would still call it.
+        with system_scope():
+            db.execute(
+                delete(ContactAssignment)
+                .where(ContactAssignment.contact_id.in_([c.id for c in contacts]))
+                .where(ContactAssignment.user_id.in_(counts))
+            )
+        for target, rows in zip(staff, distribute(contacts, len(staff))):
+            for contact in rows:
+                counts[target.id] += 1
+                if contact.owner_id == target.id:
+                    continue
+                contact.owner_id = target.id
+                contact.updated_at = now
+                db.add(
+                    Activity(
+                        contact_id=contact.id,
+                        user_id=principal.id,
+                        type="note",
+                        body=f"Reassigned to {target.name}{note}",
+                    )
+                )
+    else:
+        with system_scope():
+            held = set(
+                db.execute(
+                    select(
+                        ContactAssignment.contact_id, ContactAssignment.user_id
+                    ).where(ContactAssignment.user_id.in_(counts))
+                ).all()
+            )
+        for contact in contacts:
+            for target in staff:
+                if contact.owner_id == target.id or (contact.id, target.id) in held:
+                    continue
+                counts[target.id] += 1
+                db.add(
+                    ContactAssignment(
+                        contact_id=contact.id,
+                        user_id=target.id,
+                        assigned_by=principal.id,
+                        note=payload.note,
+                    )
+                )
+    db.commit()
+
+    request.state.audit.action_override = "reassign"
+    request.state.audit.add(
+        mode=payload.mode,
+        lead_ids=[c.id for c in contacts],
+        counts=counts,
+    )
+
+    # One notification each, however many leads it covers.
+    for target in staff:
+        if counts[target.id]:
+            send_to_users(
+                db,
+                [target.id],
+                title="Leads assigned to you",
+                body=f"{principal.name} assigned you {counts[target.id]} leads{note}",
+                url="/queue" if target.role == "cold_caller" else "/contacts",
+                tag="assignment",
+            )
+
+    return BulkAssignResponse(
+        leads=len(contacts),
+        assignees=[
+            BulkAssignee(user_id=u.id, name=u.name, leads=counts[u.id]) for u in staff
+        ],
+    )
 
 
 @router.post(

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { AutoRefresh } from "@/components/AutoRefresh";
+import { BulkAssign, SelectCell, SelectHeader } from "@/components/BulkAssign";
 import { ContactRow } from "@/components/ContactRow";
 import { FilterBar } from "@/components/FilterBar";
 import { Pagination } from "@/components/Pagination";
@@ -121,107 +122,135 @@ export default async function ContactsPage({
 
       <FilterBar searchPlaceholder="Search name or phone" selects={selects} />
 
-      {contacts.items.length === 0 ? (
-        <EmptyState
-          title={
-            params.q ||
-            params.stage ||
-            params.source ||
-            params.budget ||
-            params.bhk ||
-            params.listing_type
-              ? "No leads match these filters. Try clearing them."
-              : "No leads assigned yet — ask the owner to assign leads, or add one you sourced yourself."
-          }
-          action={
-            <Link
-              href="/contacts/new"
-              className="tap inline-flex items-center rounded-pill bg-ink px-5 text-sm font-semibold text-white"
-            >
-              Add a lead
-            </Link>
-          }
-        />
-      ) : (
-        <>
-          {/* Mobile keeps the sparse card list; laptop switches to a real table
-              with more columns, because a mouse and a big screen make density
-              an advantage rather than a burden. */}
-          <Card className="px-5 lg:hidden">
-            <ul className="divide-y divide-hairline">
-              {contacts.items.map((contact, i) => (
-                <ContactRow key={contact.id} contact={contact} index={i} />
-              ))}
-            </ul>
-          </Card>
-
-          <Card className="hidden overflow-hidden lg:block">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-hairline bg-parchment text-left">
-                  {["Name", "Phone", "Budget", "Size", "Locations", "Stage", "Owner", "Last activity"].map(
-                    (heading) => (
-                      <th
-                        key={heading}
-                        className="px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate"
-                      >
-                        {heading}
-                      </th>
-                    ),
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-hairline">
-                {contacts.items.map((contact) => (
-                  <tr key={contact.id} className="hover:bg-parchment/60">
-                    <td className="px-4 py-2.5">
-                      <Link
-                        href={`/contacts/${contact.id}`}
-                        className="font-semibold text-ink hover:text-sandstone-deep"
-                      >
-                        {fullName(contact)}
-                      </Link>
-                    </td>
-                    <td className="tabular px-4 py-2.5 text-slate">
-                      {contact.phone ?? "—"}
-                    </td>
-                    <td className="tabular px-4 py-2.5 text-slate">
-                      {budgetRange(contact.budget_min, contact.budget_max)}
-                      {contact.listing_type_interest === "rent" ? " /mo" : ""}
-                    </td>
-                    <td className="tabular px-4 py-2.5 text-slate">
-                      {contact.bhk
-                        ? `${contact.bhk >= 4 ? "4+" : contact.bhk} BHK`
-                        : "—"}
-                    </td>
-                    <td className="max-w-[180px] truncate px-4 py-2.5 text-slate">
-                      {contact.preferred_locations?.join(", ") || "—"}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <StatusPill
-                        label={stageLabel(contact.stage)}
-                        tone={STAGE_TONE[contact.stage ?? "new"] ?? "neutral"}
-                      />
-                    </td>
-                    <td className="px-4 py-2.5 text-slate">
-                      {contact.owner_name ?? "Unassigned"}
-                    </td>
-                    <td className="tabular px-4 py-2.5 text-slate">
-                      {relativeTime(contact.last_activity_at ?? contact.updated_at)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
-
-          <Pagination
-            total={contacts.total}
-            limit={contacts.limit}
-            offset={contacts.offset}
+      <MaybeBulk
+        staff={user?.role === "owner" ? staff : null}
+        total={contacts.total}
+        pageIds={contacts.items.map((c) => c.id)}
+      >
+        {contacts.items.length === 0 ? (
+          <EmptyState
+            title={
+              params.q ||
+              params.stage ||
+              params.source ||
+              params.budget ||
+              params.bhk ||
+              params.listing_type
+                ? "No leads match these filters. Try clearing them."
+                : "No leads assigned yet — ask the owner to assign leads, or add one you sourced yourself."
+            }
+            action={
+              <Link
+                href="/contacts/new"
+                className="tap inline-flex items-center rounded-pill bg-ink px-5 text-sm font-semibold text-white"
+              >
+                Add a lead
+              </Link>
+            }
           />
-        </>
-      )}
+        ) : (
+          <>
+            {/* Mobile keeps the sparse card list; laptop switches to a real table
+                with more columns, because a mouse and a big screen make density
+                an advantage rather than a burden. */}
+            <Card className="px-5 lg:hidden">
+              <ul className="divide-y divide-hairline">
+                {contacts.items.map((contact, i) => (
+                  <ContactRow key={contact.id} contact={contact} index={i} />
+                ))}
+              </ul>
+            </Card>
+
+            <Card className="hidden overflow-hidden lg:block">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-hairline bg-parchment text-left">
+                    <SelectHeader />
+                    {["Name", "Phone", "Budget", "Size", "Locations", "Stage", "Owner", "Last activity"].map(
+                      (heading) => (
+                        <th
+                          key={heading}
+                          className="px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate"
+                        >
+                          {heading}
+                        </th>
+                      ),
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {contacts.items.map((contact) => (
+                    <tr key={contact.id} className="hover:bg-parchment/60">
+                      <SelectCell id={contact.id} label={fullName(contact)} />
+                      <td className="px-4 py-2.5">
+                        <Link
+                          href={`/contacts/${contact.id}`}
+                          className="font-semibold text-ink hover:text-sandstone-deep"
+                        >
+                          {fullName(contact)}
+                        </Link>
+                      </td>
+                      <td className="tabular px-4 py-2.5 text-slate">
+                        {contact.phone ?? "—"}
+                      </td>
+                      <td className="tabular px-4 py-2.5 text-slate">
+                        {budgetRange(contact.budget_min, contact.budget_max)}
+                        {contact.listing_type_interest === "rent" ? " /mo" : ""}
+                      </td>
+                      <td className="tabular px-4 py-2.5 text-slate">
+                        {contact.bhk
+                          ? `${contact.bhk >= 4 ? "4+" : contact.bhk} BHK`
+                          : "—"}
+                      </td>
+                      <td className="max-w-[180px] truncate px-4 py-2.5 text-slate">
+                        {contact.preferred_locations?.join(", ") || "—"}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusPill
+                          label={stageLabel(contact.stage)}
+                          tone={STAGE_TONE[contact.stage ?? "new"] ?? "neutral"}
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-slate">
+                        {contact.owner_name ?? "Unassigned"}
+                      </td>
+                      <td className="tabular px-4 py-2.5 text-slate">
+                        {relativeTime(contact.last_activity_at ?? contact.updated_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+
+            <Pagination
+              total={contacts.total}
+              limit={contacts.limit}
+              offset={contacts.offset}
+            />
+          </>
+        )}
+      </MaybeBulk>
     </div>
+  );
+}
+
+/** Bulk assignment is the owner's alone; everyone else gets the plain list. */
+function MaybeBulk({
+  staff,
+  total,
+  pageIds,
+  children,
+}: {
+  staff: User[] | null;
+  total: number;
+  pageIds: number[];
+  children: React.ReactNode;
+}) {
+  if (!staff) return children;
+  return (
+    <BulkAssign staff={staff} total={total} pageIds={pageIds}>
+      {children}
+    </BulkAssign>
   );
 }
