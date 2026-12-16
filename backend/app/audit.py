@@ -46,6 +46,7 @@ _RESOURCE_ROUTES: tuple[tuple[str, str], ...] = (
     ("/call-queue", "call_log"),
     ("/calls", "call_log"),
     ("/owner/escalations", "call_log"),
+    ("/owner/caller-review", "call_log"),
     ("/activities", "activity"),
     ("/tasks", "task"),
     ("/audit-log", "audit_log"),

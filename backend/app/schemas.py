@@ -1238,3 +1238,34 @@ class MessageTemplateUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     template: str = Field(min_length=1, max_length=1000)
+
+
+# ---------------------------------------------------------------------------
+# Cold caller review
+# ---------------------------------------------------------------------------
+
+
+class ReviewRow(BaseModel):
+    """One number: where it stands after the cold callers' work on it."""
+
+    contact_id: int
+    name: str
+    phone: str | None = None
+    assigned_to: list[str] = []
+    calls: int = 0
+    outcome: str | None = None
+    temperature: str | None = None
+    #: The most recent remark anyone calling typed, which may be older than the
+    #: last call if that one was logged without a note.
+    remark: str | None = None
+    last_called_at: datetime | None = None
+    last_caller: str | None = None
+
+
+class ReviewCaller(BaseModel):
+    id: int
+    name: str
+
+
+class CallerReview(Paged[ReviewRow]):
+    callers: list[ReviewCaller]

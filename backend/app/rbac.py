@@ -47,6 +47,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     "escalations.receive": frozenset({ROLE_OWNER}),
     "feed.firmwide": frozenset({ROLE_OWNER}),
     "audit.read": frozenset({ROLE_OWNER}),
+    "callers.review": frozenset({ROLE_OWNER}),
     # Firm-wide wording that goes out under the firm's name.
     "settings.manage": frozenset({ROLE_OWNER}),
     "users.manage": frozenset({ROLE_OWNER}),

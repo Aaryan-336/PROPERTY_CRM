@@ -703,3 +703,20 @@ export type CallRecordingDraft = {
   follow_up_at: string | null;
   follow_up_note: string | null;
 };
+
+export type ReviewRow = {
+  contact_id: number;
+  name: string;
+  phone: string | null;
+  assigned_to: string[];
+  calls: number;
+  outcome: string | null;
+  temperature: string | null;
+  remark: string | null;
+  last_called_at: string | null;
+  last_caller: string | null;
+};
+
+export type CallerReview = Paged<ReviewRow> & {
+  callers: { id: number; name: string }[];
+};

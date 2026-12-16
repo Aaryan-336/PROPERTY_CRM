@@ -87,12 +87,14 @@ def test_reassign_records_old_and_new_owner(client, owner_h, seeded):
     assert entry["detail"]["old_owner_id"] == seeded["carol_id"]
     assert entry["detail"]["new_owner_id"] == seeded["alice_id"]
 
-    # Put it back so ordering between tests does not matter.
-    client.post(
-        f"/contacts/{seeded['carol_lead']}/reassign",
-        headers=owner_h,
-        json={"new_owner_id": seeded["carol_id"]},
-    )
+    # Put it back so ordering between tests does not matter. Written directly:
+    # reassigning to a cold caller would leave the agent holding it.
+    from app.db import SessionLocal, system_scope
+    from app.models import Contact
+
+    with SessionLocal() as db, system_scope():
+        db.get(Contact, seeded["carol_lead"]).owner_id = seeded["carol_id"]
+        db.commit()
 
 
 def test_audit_middleware_covers_every_sensitive_route():

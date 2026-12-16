@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from app.db import SessionLocal, system_scope
-from app.models import Activity, Contact, ContactAssignment, Task
+from app.models import Activity, CallLog, Contact, ContactAssignment, Task
 
 TAG = "Bulkzz"
 
@@ -26,7 +26,7 @@ def leads(seeded):
         ids = [r.id for r in rows]
     yield ids
     with system_scope():
-        for model in (Activity, ContactAssignment, Task):
+        for model in (Task, CallLog, Activity, ContactAssignment):
             db.execute(delete(model).where(model.contact_id.in_(ids)))
         db.execute(delete(Contact).where(Contact.id.in_(ids)))
         db.commit()
@@ -53,7 +53,8 @@ def test_split_deals_leads_into_each_callers_queue(client, owner_h, carol_h, see
     assert resp.status_code == 200, resp.text
     assert resp.json()["leads"] == 5
     assert [a["leads"] for a in resp.json()["assignees"]] == [3, 2]
-    assert sorted(_owners(leads)) == sorted([users[0]] * 3 + [users[1]] * 2)
+    # The caller's three stay with whoever owned them; the agent's two move.
+    assert sorted(_owners(leads)) == sorted([seeded["owner_id"]] * 3 + [users[1]] * 2)
     assert len(_queue(client, carol_h) & set(leads)) == 3
     with SessionLocal() as db, system_scope():
         assert not db.execute(select(Task).where(Task.contact_id.in_(leads))).first()
@@ -92,3 +93,54 @@ def test_splitting_after_a_share_leaves_one_person_per_lead(client, owner_h, car
     carols, alices = _queue(client, carol_h) & set(leads), _queue(client, alice_h) & set(leads)
     assert not carols & alices
     assert carols | alices == set(leads)
+
+
+def test_a_cold_caller_never_takes_a_lead_off_its_agent(client, owner_h, alice_h, carol_h, seeded, leads):
+    lead = leads[0]
+    assert _assign(client, owner_h, contact_ids=[lead], user_ids=[seeded["alice_id"]], mode="split").status_code == 200
+
+    single = client.post(f"/contacts/{lead}/reassign", json={"new_owner_id": seeded["carol_id"]}, headers=owner_h)
+    assert single.status_code == 200, single.text
+    assert single.json()["owner_id"] == seeded["alice_id"]
+    assert _assign(client, owner_h, contact_ids=[lead], user_ids=[seeded["carol_id"]], mode="split").status_code == 200
+
+    assert _owners([lead]) == [seeded["alice_id"]]
+    assert lead in _queue(client, carol_h)
+    assert client.get(f"/contacts/{lead}", headers=alice_h).status_code == 200
+    filtered = client.get(f"/contacts?q={TAG}&owner_id={seeded['carol_id']}", headers=owner_h).json()
+    assert [c["id"] for c in filtered["items"]] == [lead]
+
+
+def _review(client, headers, **params):
+    return client.get("/owner/caller-review", params={"limit": 50, **params}, headers=headers)
+
+
+def test_review_shows_each_number_once_with_its_latest_remark(client, owner_h, carol_h, seeded, leads):
+    assert _assign(client, owner_h, contact_ids=leads[:3], user_ids=[seeded["carol_id"]], mode="split").status_code == 200
+    for outcome, notes in (("connected", "=wants 2bhk"), ("interested", None)):
+        resp = client.post("/calls", json={"contact_id": leads[0], "outcome": outcome, "notes": notes}, headers=carol_h)
+        assert resp.status_code == 201, resp.text
+
+    mine = lambda **p: {r["contact_id"]: r for r in _review(client, owner_h, **p).json()["items"] if r["contact_id"] in leads}
+
+    rows = mine()
+    assert set(rows) == set(leads[:3])
+    row = rows[leads[0]]
+    assert (row["calls"], row["outcome"], row["remark"], row["last_caller"]) == (2, "interested", "=wants 2bhk", "Carol")
+    assert rows[leads[1]]["calls"] == 0 and rows[leads[1]]["assigned_to"] == ["Carol"]
+
+    assert set(mine(days=1)) == {leads[0]}
+    assert set(mine(outcome="interested")) == {leads[0]}
+    assert set(mine(outcome="connected")) == set()
+    assert set(mine(outcome="not_called")) == set(leads[1:3])
+    assert set(mine(caller_id=999999)) == set()
+
+    export = client.get("/owner/caller-review/export", headers=owner_h)
+    assert export.status_code == 200, export.text
+    assert "'=wants 2bhk" in export.text and f"{TAG}1" in export.text
+
+
+def test_review_is_the_owners_alone(client, alice_h, carol_h, seeded):
+    for headers in (alice_h, carol_h):
+        assert _review(client, headers).status_code == 403
+        assert client.get("/owner/caller-review/export", headers=headers).status_code == 403

@@ -56,7 +56,13 @@ export function AssignLead({
   const changed = sharedChanged || ownerChanged;
   // Everyone who can own a lead, the firm owner included: handing a lead back
   // to yourself is as legitimate as handing it to an agent.
-  const ownable = staff.filter((s) => !s.user.deleted_at);
+  // Cold callers are left out: they are ticked below, so whoever holds the lead
+  // keeps it while they call.
+  const ownable = staff.filter(
+    (s) =>
+      !s.user.deleted_at &&
+      (s.user.role !== "cold_caller" || s.user.id === ownerId),
+  );
 
   function toggle(id: number) {
     setSelected((prev) =>
@@ -155,7 +161,7 @@ export function AssignLead({
             ))}
           </select>
           <span className="mt-1.5 block text-[11px] text-slate">
-            The owner holds the lead: it is in their list and their call queue.
+            The owner holds the lead. To have it cold called, tick the caller below; the owner keeps it.
           </span>
         </label>
 

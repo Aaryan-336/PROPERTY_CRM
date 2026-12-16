@@ -23,7 +23,7 @@ const MODES = [
   {
     value: "split",
     label: "Split between them",
-    hint: "Each lead gets one new owner, dealt out evenly. No two of the people you tick get the same client.",
+    hint: "Dealt out evenly, one person per lead. A cold caller is added for calling and the agent keeps the lead. Picking an agent moves it to them.",
   },
   {
     value: "share",

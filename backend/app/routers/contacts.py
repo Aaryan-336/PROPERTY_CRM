@@ -23,6 +23,7 @@ from app.deps import (
 )
 from app.errors import ApiError, bad_request, not_found
 from app.models import (
+    ROLE_COLD_CALLER,
     Activity,
     Contact,
     ContactAssignment,
@@ -55,12 +56,31 @@ from app.serializers import serialize_contact, serialize_contacts
 router = APIRouter(tags=["contacts"])
 
 
+def _keeps_owner(contact: Contact, target: User, caller_ids: set[int]) -> bool:
+    """Giving a number to a cold caller must not take it off whoever holds it.
+
+    The caller is added alongside instead. Between two cold callers the number
+    does move, since ownership there is only a place in a calling queue.
+    """
+    return (
+        target.role == ROLE_COLD_CALLER
+        and contact.owner_id is not None
+        and contact.owner_id not in caller_ids
+    )
+
+
 def _filter_leads(stmt: Select, f: LeadFilters) -> Select:
     """Narrow an already-scoped contact query by the leads screen's filters."""
     if f.stage:
         stmt = stmt.where(Contact.stage == f.stage)
     if f.owner_id is not None:
-        stmt = stmt.where(Contact.owner_id == f.owner_id)
+        # "Assigned to" on screen: owned by them, or handed to them as well.
+        shared = select(ContactAssignment.contact_id).where(
+            ContactAssignment.user_id == f.owner_id
+        )
+        stmt = stmt.where(
+            or_(Contact.owner_id == f.owner_id, Contact.id.in_(shared))
+        )
     if f.source:
         stmt = stmt.where(Contact.lead_source == f.source)
     if f.listing_type:
@@ -709,27 +729,47 @@ def bulk_assign(
     note = f" — {payload.note}" if payload.note else ""
 
     if payload.mode == "split":
+        with system_scope():
+            all_callers = set(
+                db.execute(select(User.id).where(User.role == ROLE_COLD_CALLER)).scalars()
+            )
         # Among the people picked, a lead ends up with exactly one: access an
-        # earlier share gave the others goes, or two of them would still call it.
+        # earlier share gave the others goes, or two of them would still call
+        # it. When callers are being dealt numbers that means every caller.
+        leaving = set(counts)
+        if leaving & all_callers:
+            leaving |= all_callers
         with system_scope():
             db.execute(
                 delete(ContactAssignment)
                 .where(ContactAssignment.contact_id.in_([c.id for c in contacts]))
-                .where(ContactAssignment.user_id.in_(counts))
+                .where(ContactAssignment.user_id.in_(leaving))
             )
         for target, rows in zip(staff, distribute(contacts, len(staff))):
             for contact in rows:
                 counts[target.id] += 1
                 if contact.owner_id == target.id:
                     continue
-                contact.owner_id = target.id
+                if _keeps_owner(contact, target, all_callers):
+                    db.add(
+                        ContactAssignment(
+                            contact_id=contact.id,
+                            user_id=target.id,
+                            assigned_by=principal.id,
+                            note=payload.note,
+                        )
+                    )
+                    body = f"Assigned to {target.name} to call{note}"
+                else:
+                    contact.owner_id = target.id
+                    body = f"Reassigned to {target.name}{note}"
                 contact.updated_at = now
                 db.add(
                     Activity(
                         contact_id=contact.id,
                         user_id=principal.id,
                         type="note",
-                        body=f"Reassigned to {target.name}{note}",
+                        body=body,
                     )
                 )
     else:
@@ -809,15 +849,37 @@ def reassign_contact(
         raise bad_request("unknown_user", "That staff member does not exist.")
 
     old_owner_id = contact.owner_id
-    contact.owner_id = new_owner.id
+    with system_scope():
+        all_callers = set(
+            db.execute(select(User.id).where(User.role == ROLE_COLD_CALLER)).scalars()
+        )
+    kept = _keeps_owner(contact, new_owner, all_callers)
+    if kept:
+        with system_scope():
+            already = db.execute(
+                select(ContactAssignment.id)
+                .where(ContactAssignment.contact_id == contact.id)
+                .where(ContactAssignment.user_id == new_owner.id)
+            ).first()
+        if not already:
+            db.add(
+                ContactAssignment(
+                    contact_id=contact.id,
+                    user_id=new_owner.id,
+                    assigned_by=principal.id,
+                )
+            )
+        body = f"Assigned to {new_owner.name} to call"
+    else:
+        contact.owner_id = new_owner.id
+        body = f"Reassigned to {new_owner.name}"
     contact.updated_at = datetime.now(timezone.utc)
     db.add(
         Activity(
             contact_id=contact.id,
             user_id=principal.id,
             type="note",
-            body=f"Reassigned to {new_owner.name}"
-            + (f" — {payload.reason}" if payload.reason else ""),
+            body=body + (f" — {payload.reason}" if payload.reason else ""),
         )
     )
     db.commit()
@@ -825,7 +887,8 @@ def reassign_contact(
     # SECURITY_MODEL.md requires old and new owner on the audit entry.
     request.state.audit.add(
         old_owner_id=old_owner_id,
-        new_owner_id=new_owner.id,
+        new_owner_id=old_owner_id if kept else new_owner.id,
+        added_caller_id=new_owner.id if kept else None,
         reason=payload.reason,
     )
     return serialize_contact(db, principal, contact)

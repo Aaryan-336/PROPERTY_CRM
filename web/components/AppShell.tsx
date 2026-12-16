@@ -49,6 +49,7 @@ const NAV: NavItem[] = [
   { href: "/reminders", label: "Reminders", icon: BellIcon, roles: ["owner", "agent", "cold_caller"] },
   { href: "/feed", label: "Activity", icon: PulseIcon, roles: ["owner"] },
   { href: "/escalations", label: "Escalations", icon: FlagIcon, roles: ["owner"] },
+  { href: "/caller-review", label: "Cold Caller Review", icon: PhoneIcon, roles: ["owner"] },
   { href: "/inventory-feed", label: "Inventory feed", icon: FeedIcon, roles: ["owner"] },
   { href: "/meta-ads", label: "Meta Ads", icon: MegaphoneIcon, roles: ["owner"] },
   { href: "/import", label: "Import leads", icon: UploadIcon, roles: ["owner"] },

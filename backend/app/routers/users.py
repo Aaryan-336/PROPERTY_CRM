@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 
 from app.db import system_scope
 from app.deps import PrincipalDep, ScopedDep, SessionDep, require
@@ -15,6 +15,7 @@ from app.models import (
     Activity,
     CallLog,
     Contact,
+    ContactAssignment,
     PropertyInterest,
     Task,
     User,
@@ -107,12 +108,18 @@ def team_workload(scoped: ScopedDep, db: SessionDep) -> list[UserWorkload]:
     # Aggregates over the whole firm, which is precisely the Owner's scope --
     # this endpoint is already gated to `users.manage`.
     with system_scope():
+        # Owned or handed to them alongside the owner; either way they work it.
+        holding = union(
+            select(Contact.owner_id.label("user_id"), Contact.id.label("contact_id")),
+            select(ContactAssignment.user_id, ContactAssignment.contact_id),
+        ).subquery()
         leads = tally(
-            select(Contact.owner_id, func.count())
-            .where(Contact.owner_id.in_(ids))
+            select(holding.c.user_id, func.count())
+            .join(Contact, Contact.id == holding.c.contact_id)
+            .where(holding.c.user_id.in_(ids))
             .where(Contact.deleted_at.is_(None))
             .where(Contact.stage.not_in(("closed", "lost")))
-            .group_by(Contact.owner_id)
+            .group_by(holding.c.user_id)
         )
         open_tasks = tally(
             select(Task.assigned_to, func.count())
