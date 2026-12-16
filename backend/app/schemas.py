@@ -1269,3 +1269,9 @@ class ReviewCaller(BaseModel):
 
 class CallerReview(Paged[ReviewRow]):
     callers: list[ReviewCaller]
+
+
+class BatchDeleteResult(BaseModel):
+    deleted: int
+    #: Numbers marked as leads that were left in the CRM.
+    kept: int

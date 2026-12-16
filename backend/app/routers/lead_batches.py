@@ -12,14 +12,16 @@ of the firm's lead sourcing at all.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.db import system_scope
 from app.deps import SessionDep, rate_limit_lists, require
 from app.errors import not_found
-from app.models import CallLog, Contact, LeadBatch, PropertyInterest, User
-from app.schemas import BatchPerformance
+from app.models import CallLog, Contact, LeadBatch, PropertyInterest, Task, User
+from app.schemas import BatchDeleteResult, BatchPerformance
 
 router = APIRouter(tags=["lead-batches"])
 
@@ -114,6 +116,56 @@ def get_batch(
     return _to_schema(
         batch, uploader.name if uploader else None, stats.get(batch_id, {})
     )
+
+
+@router.delete(
+    "/lead-batches/{batch_id}",
+    response_model=BatchDeleteResult,
+    dependencies=[Depends(require("contacts.delete"))],
+)
+def delete_batch(
+    batch_id: int,
+    db: SessionDep,
+    request: Request,
+    include_leads: bool = Query(
+        default=False,
+        description="Also delete the numbers a caller has since marked as leads.",
+    ),
+) -> BatchDeleteResult:
+    """Remove an uploaded list and the numbers that came with it.
+
+    Soft, like deleting one contact: the numbers leave every list and queue but
+    their call history survives. Numbers that became leads are work the firm has
+    done rather than part of the bought file, so they stay unless asked for.
+    """
+    now = datetime.now(timezone.utc)
+    with system_scope():
+        batch = db.get(LeadBatch, batch_id)
+        if batch is None or batch.archived_at is not None:
+            raise not_found("Lead batch")
+
+        stmt = select(Contact.id, Contact.is_lead).where(
+            Contact.batch_id == batch_id, Contact.deleted_at.is_(None)
+        )
+        rows = db.execute(stmt).all()
+        doomed = [r.id for r in rows if include_leads or not r.is_lead]
+        if doomed:
+            db.execute(
+                update(Contact).where(Contact.id.in_(doomed)).values(deleted_at=now)
+            )
+            # A reminder about a number nobody can open is only noise.
+            db.execute(
+                update(Task)
+                .where(Task.contact_id.in_(doomed), Task.status == "pending")
+                .values(status="cancelled")
+            )
+        batch.archived_at = now
+        db.commit()
+
+    kept = len(rows) - len(doomed)
+    request.state.audit.set_resource(batch_id)
+    request.state.audit.add(deleted_ids=doomed, kept_leads=kept)
+    return BatchDeleteResult(deleted=len(doomed), kept=kept)
 
 
 def _aggregate(db: SessionDep, ids: list[int]) -> dict[int, dict]:

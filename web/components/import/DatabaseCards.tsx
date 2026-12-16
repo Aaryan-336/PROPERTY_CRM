@@ -1,3 +1,4 @@
+import { DeleteList } from "@/components/import/DeleteList";
 import { Card, EmptyState, SectionHeading, StatusPill } from "@/components/ui";
 import { relativeTime } from "@/lib/format";
 import type { BatchPerformance } from "@/lib/types";
@@ -135,6 +136,8 @@ function DatabaseCard({ batch: b }: { batch: BatchPerformance }) {
           <span>· last call {relativeTime(b.last_activity_at)}</span>
         )}
       </div>
+
+      <DeleteList id={b.id} name={b.name} size={b.size} leads={b.leads} />
     </Card>
   );
 }
